@@ -63,7 +63,7 @@ func buildTarget(t *testing.T, root string) {
 	_ = os.Chmod(filepath.Join(root, ".git", "OBJEK-LAMA"), 0o444)
 }
 
-func TestRoundTrip(t *testing.T) {
+func TestRoundTripFull(t *testing.T) {
 	quiet = true
 	base := t.TempDir()
 	src := filepath.Join(base, "jai-school")
@@ -75,7 +75,7 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := runPack(packOptions{Src: src, OutDir: outDir, Level: zstd.SpeedFastest}); err != nil {
+	if err := runPack(packOptions{Src: src, OutDir: outDir, Level: zstd.SpeedFastest, Full: true}); err != nil {
 		t.Fatalf("pack: %v", err)
 	}
 	archives, _ := filepath.Glob(filepath.Join(outDir, "jai-school-*.tar.zst"))

@@ -209,6 +209,14 @@ func runRestore(o restoreOptions) error {
 	if err != nil {
 		return err
 	}
+	if man != nil && man.Version > manifestVersion {
+		return fmt.Errorf("arsip dibuat oleh crate yang lebih baru (manifest versi %d); perbarui crate di mesin ini dulu", man.Version)
+	}
+	if man.IsSource() {
+		Info("dibuat %s di %s (%s), mode source", man.Created.Local().Format("2006-01-02 15:04"), man.Host, man.SourceOS)
+		Info("%d file, %s", man.Files, humanBytes(man.Bytes))
+		return runOverlay(o, man, target, archive)
+	}
 	classNames := []string{}
 	if man != nil {
 		classNames = man.ExcludedClasses

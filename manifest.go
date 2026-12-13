@@ -13,6 +13,17 @@ import (
 
 const manifestName = ".crate-manifest.json"
 
+// Archive modes. An archive without a mode predates source mode and is full.
+const (
+	ModeFull   = "full"
+	ModeSource = "source"
+)
+
+// manifestVersion is bumped when an older crate would mishandle the archive.
+// Version 2 introduced source archives, which must never be restored with the
+// wipe-then-extract of a full archive.
+const manifestVersion = 2
+
 // GitInfo records where the working tree stood when it was packed, so a restore
 // can say what it just put down.
 type GitInfo struct {
@@ -30,6 +41,7 @@ type Manifest struct {
 	SourceOS string    `json:"source_os"`
 	Source   string    `json:"source"`
 	Git      *GitInfo  `json:"git"`
+	Mode     string    `json:"mode,omitempty"`
 
 	// ExcludedClasses is the contract between the two sides: restore preserves
 	// exactly the classes that pack left out. Pack with --include-bundles and
@@ -37,11 +49,15 @@ type Manifest struct {
 	ExcludedClasses []string `json:"excluded_classes"`
 	ExcludedDirs    []string `json:"excluded_dirs"`
 
+	// SkippedLarge lists the files a source pack left out for their size, so
+	// restore does not report the target's copies as stale.
+	SkippedLarge []string `json:"skipped_large,omitempty"`
+
 	Files int   `json:"files"`
 	Bytes int64 `json:"bytes"`
 }
 
-func newManifest(src string, classes []Class, excludedDirs []string, files int, bytes int64) *Manifest {
+func newManifest(src, mode string, classes []Class, excludedDirs []string, files int, bytes int64) *Manifest {
 	host, _ := os.Hostname()
 	names := make([]string, 0, len(classes))
 	for _, c := range classes {
@@ -49,18 +65,23 @@ func newManifest(src string, classes []Class, excludedDirs []string, files int, 
 	}
 	return &Manifest{
 		Tool:            "crate",
-		Version:         1,
+		Version:         manifestVersion,
 		Created:         time.Now().UTC(),
 		Host:            host,
 		SourceOS:        runtime.GOOS,
 		Source:          src,
 		Git:             gitInfo(src),
+		Mode:            mode,
 		ExcludedClasses: names,
 		ExcludedDirs:    excludedDirs,
 		Files:           files,
 		Bytes:           bytes,
 	}
 }
+
+// IsSource reports whether the archive carries only source and must be laid
+// over the target instead of replacing it.
+func (m *Manifest) IsSource() bool { return m != nil && m.Mode == ModeSource }
 
 func (m *Manifest) encode() ([]byte, error) {
 	b, err := json.MarshalIndent(m, "", "  ")

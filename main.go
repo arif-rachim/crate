@@ -37,16 +37,22 @@ PENGGUNAAN
   crate [flag] <folder-project>            pack  -> <nama>-MMDD-HHMM.tar.zst
   crate [flag] <arsip> <folder-tujuan>     restore
 
-Saat pack, folder virtualenv, node_modules dan bundle offline dibuang
-berdasarkan isinya (bukan nama yang dihardcode), tapi .git dan file .env
-ikut terbawa supaya di mesin tujuan langsung bisa kerja.
+Default-nya hanya source code yang dibawa: file yang dilacak git dan file
+baru yang tidak di-ignore. .git, isi .gitignore, venv, node_modules dan hasil
+build (dist, bin, obj, target, ...) ditinggal. File .env tetap ikut.
 
-Saat restore, isi folder tujuan dihapus KECUALI folder dependensi yang tidak
-dibawa arsip. .git lama selalu ikut terhapus, jadi riwayat yang dipakai selalu
-yang datang dari arsip.
+Restore arsip source menimpa di atas folder tujuan tanpa menghapus apa pun.
+File yang isinya sama (termasuk yang hanya beda line ending CRLF/LF) tidak
+disalin; file yang berubah ditulis dengan line ending file lama di tujuan.
+
+Dengan --full, seluruh working tree ikut termasuk .git, dan restore
+menghapus isi folder tujuan KECUALI folder dependensi yang tidak dibawa arsip.
 
 FLAG
   -n, --dry-run          tampilkan rencananya, jangan ubah apa pun
+      --full             bawa seluruh working tree termasuk .git
+      --max-size UKURAN  mode source: lewati file lebih besar dari ini
+                         (default 1M; 0 = tanpa batas; .env selalu ikut)
   -o, --out DIR          folder tempat arsip ditulis (default: folder saat ini)
   -l, --level LEVEL      fast | normal | better | max (default normal)
       --include-venv     ikutkan virtualenv
@@ -63,6 +69,7 @@ FLAG
 CONTOH
   crate -n jai-school
   crate jai-school
+  crate --full jai-school
   crate --include-bundles -l fast jai-school
   crate jai-school-0917-0830.tar.zst jai-school
 `, version)
@@ -101,6 +108,8 @@ func main() {
 		excludes   stringList
 		usePass    bool
 		showVer    bool
+		full       bool
+		maxSize    string
 	)
 	boolVar := func(p *bool, names ...string) {
 		for _, n := range names {
@@ -108,6 +117,7 @@ func main() {
 		}
 	}
 	boolVar(&dryRun, "n", "dry-run")
+	boolVar(&full, "full")
 	boolVar(&incVenv, "include-venv")
 	boolVar(&incNM, "include-node-modules")
 	boolVar(&incBundles, "include-bundles")
@@ -119,6 +129,7 @@ func main() {
 	fs.StringVar(&outDir, "out", "", "")
 	fs.StringVar(&level, "l", "", "")
 	fs.StringVar(&level, "level", "", "")
+	fs.StringVar(&maxSize, "max-size", "1M", "")
 	fs.Var(&excludes, "x", "")
 	fs.Var(&excludes, "exclude", "")
 
@@ -184,6 +195,11 @@ func main() {
 		Fail(fmt.Sprintf("level %q tidak dikenal", level), "pilih salah satu: fast, normal, better, max")
 	}
 
+	maxBytes, err := parseSize(maxSize)
+	if err != nil {
+		Fail(err.Error())
+	}
+
 	src, err := filepath.Abs(args[0])
 	if err != nil {
 		Fail(err.Error())
@@ -206,6 +222,8 @@ func main() {
 		Excludes:           excludes,
 		Password:           pw,
 		DryRun:             dryRun,
+		Full:               full,
+		MaxSize:            maxBytes,
 	}); err != nil {
 		Fail(err.Error())
 	}

@@ -26,6 +26,18 @@ type packOptions struct {
 	Excludes           []string
 	Password           []byte
 	DryRun             bool
+	// Full carries the whole working tree, .git included, and restore wipes
+	// the target first. Without it only the source travels: what git tracks
+	// plus untracked files it does not ignore, and every .env file.
+	Full bool
+	// MaxSize drops files larger than this many bytes in source mode; .env
+	// files are exempt. 0 means no limit.
+	MaxSize int64
+}
+
+type largeFile struct {
+	rel  string
+	size int64
 }
 
 type walkEntry struct {
@@ -46,6 +58,8 @@ type walkResult struct {
 	files    []walkEntry
 	skipped  []skippedDir
 	junk     int
+	ignored  int
+	large    []largeFile
 	envFiles []string
 	bytes    int64
 }
@@ -82,6 +96,9 @@ func (o packOptions) skips(c Class) bool {
 // directories are pruned with fs.SkipDir, so their contents are never even
 // listed - that is what keeps a 2.8 GB wheel mirror from costing anything.
 func walkProject(o packOptions) (*walkResult, error) {
+	if !o.Full {
+		return walkSource(o)
+	}
 	res := &walkResult{}
 	root := o.Src
 	trackedFiles, trackedDirs := gitTrackedFiles(root)
@@ -151,31 +168,37 @@ func walkProject(o packOptions) (*walkResult, error) {
 			return nil
 		}
 
-		info, ierr := d.Info()
-		if ierr != nil {
-			return nil
-		}
-		e := walkEntry{rel: rel, path: p, info: info}
-		if info.Mode()&fs.ModeSymlink != 0 {
-			target, lerr := os.Readlink(p)
-			if lerr != nil {
-				Warn("symlink %s tidak terbaca, dilewati", rel)
-				return nil
-			}
-			e.link = target
-		} else if !info.Mode().IsRegular() {
-			Detail("lewati file non-reguler %s", rel)
-			return nil
-		} else {
-			res.bytes += info.Size()
-		}
-		if isEnv {
-			res.envFiles = append(res.envFiles, rel)
-		}
-		res.files = append(res.files, e)
+		res.addFile(p, rel, d, isEnv)
 		return nil
 	})
 	return res, err
+}
+
+// addFile records one file for the archive. Symlinks travel as symlinks;
+// sockets, devices and the like are skipped.
+func (res *walkResult) addFile(p, rel string, d fs.DirEntry, isEnv bool) {
+	info, err := d.Info()
+	if err != nil {
+		return
+	}
+	e := walkEntry{rel: rel, path: p, info: info}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		target, lerr := os.Readlink(p)
+		if lerr != nil {
+			Warn("symlink %s tidak terbaca, dilewati", rel)
+			return
+		}
+		e.link = target
+	} else if !info.Mode().IsRegular() {
+		Detail("lewati file non-reguler %s", rel)
+		return
+	} else {
+		res.bytes += info.Size()
+	}
+	if isEnv {
+		res.envFiles = append(res.envFiles, rel)
+	}
+	res.files = append(res.files, e)
 }
 
 func runPack(o packOptions) error {
@@ -195,7 +218,15 @@ func runPack(o packOptions) error {
 
 	sort.Slice(res.skipped, func(i, j int) bool { return res.skipped[i].rel < res.skipped[j].rel })
 	reportSkips(res, o.DryRun || verbose)
-	Info("%d file, %s akan masuk arsip (%d item sampah dilewati)", len(res.files), humanBytes(res.bytes), res.junk)
+	if o.Full {
+		Info("mode full: .git dan seluruh working tree ikut")
+		Info("%d file, %s akan masuk arsip (%d item sampah dilewati)", len(res.files), humanBytes(res.bytes), res.junk)
+	} else {
+		reportLarge(res, o.MaxSize)
+		Info("mode source: hanya source code, tanpa .git dan tanpa yang di-ignore")
+		Info("%d file, %s akan masuk arsip (%d file di-ignore, %d item sampah dilewati)",
+			len(res.files), humanBytes(res.bytes), res.ignored, res.junk)
+	}
 	if len(res.envFiles) > 0 {
 		Ok("%d file .env ikut terbawa: %s", len(res.envFiles), strings.Join(res.envFiles, ", "))
 	} else {
@@ -213,13 +244,20 @@ func runPack(o packOptions) error {
 	for _, s := range res.skipped {
 		excluded = append(excluded, s.rel)
 	}
-	man := newManifest(o.Src, o.excludedClasses(), excluded, len(res.files), res.bytes)
+	mode := ModeSource
+	if o.Full {
+		mode = ModeFull
+	}
+	man := newManifest(o.Src, mode, o.excludedClasses(), excluded, len(res.files), res.bytes)
+	for _, l := range res.large {
+		man.SkippedLarge = append(man.SkippedLarge, l.rel)
+	}
 
 	if o.DryRun {
 		Step("Dry run - tidak ada yang ditulis")
 		Info("arsip yang akan dibuat: %s", out)
 		if man.Git != nil {
-			Info("git: %s @ %s (ikut terbawa)", man.Git.Branch, man.Git.Head)
+			Info("git: %s @ %s (%s)", man.Git.Branch, man.Git.Head, gitCarriedNote(o.Full))
 		}
 		return nil
 	}
@@ -240,10 +278,40 @@ func runPack(o packOptions) error {
 	}
 	Ok("%s - %s%s", out, humanBytes(outInfo.Size()), ratio)
 	if man.Git != nil {
-		Ok("riwayat git ikut: %s @ %s", man.Git.Branch, man.Git.Head)
+		Ok("git: %s @ %s (%s)", man.Git.Branch, man.Git.Head, gitCarriedNote(o.Full))
 	}
 	Info("bongkar di mesin tujuan: crate %s <folder-tujuan>", filepath.Base(out))
 	return nil
+}
+
+// reportLarge always lists the files dropped for their size, biggest first:
+// unlike a cache directory, a large file may well be something you wanted.
+func reportLarge(res *walkResult, limit int64) {
+	if len(res.large) == 0 {
+		return
+	}
+	sort.Slice(res.large, func(i, j int) bool { return res.large[i].size > res.large[j].size })
+	var total int64
+	for _, l := range res.large {
+		total += l.size
+	}
+	Warn("%d file lebih besar dari %s dilewati (%s); pakai --max-size untuk mengubah batasnya:",
+		len(res.large), humanBytes(limit), humanBytes(total))
+	const maxShow = 40
+	for i, l := range res.large {
+		if i >= maxShow && !verbose {
+			Info("  ... dan %d file lagi (-v untuk semua)", len(res.large)-maxShow)
+			break
+		}
+		Info("  %-50s %s", l.rel, humanBytes(l.size))
+	}
+}
+
+func gitCarriedNote(full bool) string {
+	if full {
+		return "riwayat ikut terbawa"
+	}
+	return "hanya dicatat, .git tidak ikut"
 }
 
 // reportSkips lists the pruned directories. Their sizes are only measured when
