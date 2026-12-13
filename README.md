@@ -191,6 +191,33 @@ Windows: salin `dist/crate.exe` ke folder mana pun yang ada di `PATH`.
 Butuh Go 1.22+ untuk build. Binary hasilnya statis (`CGO_ENABLED=0`) dan tidak
 butuh apa-apa di mesin tujuan.
 
+## Rilis
+
+Push tag berawalan `v`, dan GitHub Actions
+(`.github/workflows/release.yml`) akan menjalankan test, membangun binary, lalu
+membuat GitHub Release:
+
+```
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+Release berisi `crate-linux-amd64` (Ubuntu/Linux), `crate-windows-amd64.exe`,
+dan `SHA256SUMS`. Versi dari tag tertanam di binary (`crate --version`). Tag
+dengan tanda hubung, misalnya `v1.0.0-rc1`, dirilis sebagai pre-release.
+Kalau test gagal, release tidak dibuat.
+
+Pasang dari release:
+
+```
+# Ubuntu/Linux
+curl -L -o ~/.local/bin/crate https://github.com/arif-rachim/crate/releases/latest/download/crate-linux-amd64
+chmod +x ~/.local/bin/crate
+```
+
+Windows: unduh `crate-windows-amd64.exe` dari halaman Releases, ganti namanya
+jadi `crate.exe`, lalu taruh di folder yang ada di `PATH`.
+
 ## Format arsip
 
 `tar` di dalam `zstd`, opsional dibungkus AES-256-GCM. Entri pertama selalu
